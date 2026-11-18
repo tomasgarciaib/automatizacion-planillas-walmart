@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Productos | {{ group_name }}{% endblock %}
+{% block content %}
+<section class="intro">
+  <p class="eyebrow">Fuente de trabajo</p>
+  <h1>{{ group_name }}</h1>
+  <p>Elige un SKU hijo para abrir el mismo formulario de producto que usa Walmart.</p>
+  <p class="source-link"><a href="{{ source_sheet_url }}" target="_blank" rel="noreferrer">Abrir la hoja de Mercado Libre en Drive</a></p>
+</section>
+
+{% if source_error %}
+<section class="notice notice-error"><strong>No se pudo leer Drive.</strong> {{ source_error }}</section>
+{% else %}
+{% if product_source_error %}<section class="notice notice-error"><strong>No se pudo cargar el catálogo de productos.</strong> {{ product_source_error }}</section>{% endif %}
+<section class="card search-card">
+  <form class="responsible-form" method="get" action="{{ group_path }}">
+    {% for filter in status_filters %}<input type="hidden" name="{{ filter.field }}" value="{{ filter.selected }}" />{% endfor %}
+    <label for="responsible">Filtrar por responsable</label>
+    <div>
+      <select id="responsible" name="responsible">
+        <option value="__all__"{% if selected_responsible == "__all__" %} selected{% endif %}>Todos los responsables</option>
+        <option value="__empty__"{% if selected_responsible == "__empty__" %} selected{% endif %}>Sin responsable</option>
+        {% for name in responsible_options %}<option value="{{ name }}"{% if selected_responsible.casefold() == name.casefold() %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+      <button type="submit">Ver productos</button>
+    </div>
+  </form>
+  <form class="status-filter-form" method="get" action="{{ group_path }}">
+    <input type="hidden" name="responsible" value="{{ selected_responsible }}" />
+    {% for filter in status_filters %}
+    <label for="{{ filter.field }}">{{ filter.label }}
+      <select id="{{ filter.field }}" name="{{ filter.field }}">
+        <option value="__all__"{% if filter.selected == "__all__" %} selected{% endif %}>Todos</option>
+        <option value="__empty__"{% if filter.selected == "__empty__" %} selected{% endif %}>Sin estado</option>
+        {% for value in filter.options %}<option value="{{ value }}"{% if filter.selected.casefold() == value.casefold() %} selected{% endif %}>{{ value }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endfor %}
+    <button type="submit">Filtrar estados</button>
+  </form>
+  <form class="search-form" method="get" action="{{ group_path }}">
+    <input type="hidden" name="responsible" value="{{ selected_responsible }}" />
+    {% for filter in status_filters %}<input type="hidden" name="{{ filter.field }}" value="{{ filter.selected }}" />{% endfor %}
+    <label for="q">Buscar por SKU Base, SKU campaña, descripción o marca</label>
+    <div><input id="q" name="q" value="{{ query }}" placeholder="Por ejemplo: L-101-1" /><button type="submit">Buscar</button></div>
+  </form>
+  <p class="field-help"><a href="{{ group_path }}?responsible=__all__&amp;crazy_status=__all__&amp;abizi_status=__all__&amp;ofertas_status=__all__">Ver todos los productos</a></p>
+</section>
+
+<section class="section-heading" id="sku-productos">
+  <div><p class="eyebrow">{{ sku_items|length }} SKU hijos · {{ items|length }} productos</p><h2>Productos de Mercado Libre</h2></div>
+</section>
+
+{% if sku_items %}
+<div class="sku-button-list" aria-label="Productos de Mercado Libre">
+  {% for item in sku_items %}
+  <a class="sku-button" href="/sku-ml/{{ item.variant.sku }}?source_group=mercado-libre-ripholia-15">
+    <strong>{{ item.variant.sku }}</strong>
+    <span>{{ item.product.description }}</span>
+    <small>SKU Base: {{ item.product.sku_base }} · Talla: {{ item.variant.size }} · Responsable: {{ item.tracking.responsible or "Sin asignar" }}</small>
+    <small>Crazy: {{ item.tracking.crazy_status or "Sin estado" }} · Abizi: {{ item.tracking.abizi_status or "Sin estado" }} · Ofertas: {{ item.tracking.ofertas_status or "Sin estado" }}</small>
+    <small class="template-action">Crear plantilla · {{ item.product.variants|length }} variantes</small>
+  </a>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state"><h3>No hay productos para mostrar</h3><p>Prueba quitando filtros o buscando otro SKU.</p></div>
+{% endif %}
+{% endif %}
+{% endblock %}

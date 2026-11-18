@@ -76,7 +76,12 @@ def _sheet_xml_path(workbook: zipfile.ZipFile, sheet_name: str) -> str:
     )
 
 
-def _clear_sheet_values(sheet_xml: bytes, *, data_start_row: int) -> tuple[bytes, int]:
+def _clear_sheet_values(
+    sheet_xml: bytes,
+    *,
+    data_start_row: int,
+    preserve_formula_columns: set[str] | None = None,
+) -> tuple[bytes, int]:
     try:
         root = ET.fromstring(sheet_xml)
     except ET.ParseError as error:
@@ -98,6 +103,10 @@ def _clear_sheet_values(sheet_xml: bytes, *, data_start_row: int) -> tuple[bytes
             continue
 
         for cell in row.findall(f"{{{SPREADSHEET_NS}}}c"):
+            column = "".join(character for character in cell.get("r", "") if character.isalpha())
+            if preserve_formula_columns and column in preserve_formula_columns:
+                if any(child.tag == f"{{{SPREADSHEET_NS}}}f" for child in cell):
+                    continue
             children_to_remove = [child for child in cell if child.tag in value_tags]
             if children_to_remove:
                 for child in children_to_remove:
@@ -188,8 +197,13 @@ def _fill_sheet_values(
     *,
     rows: list[Mapping[str, str | int | Decimal | float]],
     data_start_row: int,
+    preserve_formula_columns: set[str] | None = None,
 ) -> bytes:
-    cleaned_xml, _ = _clear_sheet_values(sheet_xml, data_start_row=data_start_row)
+    cleaned_xml, _ = _clear_sheet_values(
+        sheet_xml,
+        data_start_row=data_start_row,
+        preserve_formula_columns=preserve_formula_columns,
+    )
     try:
         root = ET.fromstring(cleaned_xml)
     except ET.ParseError as error:
@@ -301,6 +315,7 @@ def create_filled_product_template(
     rows: list[Mapping[str, str | int | Decimal | float]],
     sheet_name: str = "Vestuario",
     data_start_row: int = 10,
+    preserve_formula_columns: set[str] | None = None,
 ) -> FilledTemplateResult:
     """Completa las filas de un producto conservando intacto el resto del Excel."""
     if not rows:
@@ -313,6 +328,7 @@ def create_filled_product_template(
             content,
             rows=rows,
             data_start_row=data_start_row,
+            preserve_formula_columns=preserve_formula_columns,
         ),
         sheet_name=sheet_name,
     )

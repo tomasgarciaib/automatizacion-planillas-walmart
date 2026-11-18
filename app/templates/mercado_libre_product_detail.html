@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}{{ selected_variant.sku }} | Mercado Libre{% endblock %}
+{% block content %}
+<a class="back-link" href="{{ group_path }}">← Volver al grupo de trabajo</a>
+<section class="intro product-intro">
+  <p class="eyebrow">SKU ML seleccionado · Mercado Libre</p>
+  <h1>{{ selected_variant.sku }}</h1>
+  <p>{{ product.description }}</p>
+  <p class="field-help"><strong>SKU Base:</strong> {{ product.sku_base }} · <strong>Variantes:</strong> {{ product.variants|length }}</p>
+  <p class="source-link"><a href="{{ source_sheet_url }}" target="_blank" rel="noreferrer">Ver el producto en Drive</a></p>
+</section>
+
+{% if message %}<section class="notice">{{ message }}</section>{% endif %}
+<section class="source-summary">
+  <article><span>Marca</span><strong>{{ product.brand }}</strong></article>
+  <article><span>Precio</span><strong>{{ price_display }}</strong></article>
+  <article><span>Variantes</span><strong>{{ product.variants|length }}</strong></article>
+  <article><span>Responsable</span><strong>{{ product.responsible or "Sin asignar" }}</strong></article>
+</section>
+
+<section class="card">
+  <p class="eyebrow">Paso 1</p>
+  <h2>Variantes del producto</h2>
+  <p>Abre cada variante para completar su código universal. Los datos generales se completan en el primer formulario y se aplican a todas las filas.</p>
+  <div class="variant-button-list" aria-label="Variantes del producto">
+    {% for variant in product.variants %}
+    <button type="button" class="variant-button{% if variant.sku.casefold() == selected_variant.sku.casefold() %} variant-button--active{% endif %}" data-sku="{{ variant.sku }}" data-size="{{ variant.size }}" data-modal-target="ml-modal-{{ loop.index }}" data-bs-toggle="modal" data-bs-target="#ml-modal-{{ loop.index }}">
+      <strong>{{ variant.sku }}</strong><span>Talla {{ variant.size }}</span>
+    </button>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card template-card">
+  <p class="eyebrow">Plantilla de Mercado Libre</p>
+  <h2>Uniformes para Médicos</h2>
+  {% if template %}
+  <p>Se usará <strong>{{ template.original_name }}</strong>. La copia generada conservará las hojas, fórmulas y validaciones.</p>
+  {% else %}
+  <p class="required-note">Aún no hay una plantilla configurada.</p>
+  <p><a href="/mercado-libre/configuracion/plantilla">Configurar plantilla de Mercado Libre</a></p>
+  {% endif %}
+</section>
+
+{% for variant in product.variants %}
+<div class="modal fade sku-modal" id="ml-modal-{{ loop.index }}" tabindex="-1" aria-labelledby="ml-modal-title-{{ loop.index }}" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg"><div class="modal-content">
+    <div class="modal-header"><div><p class="eyebrow mb-1">Formulario de Mercado Libre</p><h2 class="modal-title fs-5" id="ml-modal-title-{{ loop.index }}">{{ variant.sku }} · Talla {{ variant.size }}</h2></div><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar formulario"></button></div>
+    <div class="modal-body">
+      <form class="product-form ml-product-form" id="ml-product-form-{{ loop.index }}" method="post" action="/mercado-libre/sku-ml/{{ selected_variant.sku }}/generate">
+        <input type="hidden" name="source_group" value="{{ source_group }}" />
+        <input type="hidden" name="template_id" value="{{ template.id if template else '' }}" />
+        <input type="hidden" name="ean_codes" class="all-ean-codes" />
+        <ul class="nav nav-pills product-tabs" role="tablist">
+          <li class="nav-item" role="presentation"><button class="nav-link active" type="button" data-bs-toggle="tab" data-bs-target="#ml-main-{{ loop.index }}" role="tab">Datos principales</button></li>
+          <li class="nav-item" role="presentation"><button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#ml-description-{{ loop.index }}" role="tab">Descripción y atributos</button></li>
+          <li class="nav-item" role="presentation"><button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#ml-shipping-{{ loop.index }}" role="tab">Publicación y envío</button></li>
+          <li class="nav-item" role="presentation"><button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#ml-warranty-{{ loop.index }}" role="tab">Garantía</button></li>
+        </ul>
+        <div class="tab-content product-tab-content">
+        <div class="tab-pane fade show active product-tab-pane" id="ml-main-{{ loop.index }}" role="tabpanel">
+        <div class="form-section"><label>Código universal/EAN-13<input name="ean_code" class="variant-ean" required placeholder="Se generará automáticamente" /></label><p class="field-help">Código para {{ variant.sku }}.</p></div>
+        <div class="form-grid form-grid-two">
+          <label>Título<input name="product_name" value="{{ product.description }}" maxlength="60" required /></label>
+          <label>Condición<select name="condition" required>{% for option in marketplace_options.condition %}<option{% if option == 'Nuevo' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Precio<input name="price" value="{{ product.price }}" type="number" min="1100" step="0.01" required /></label>
+          <label>Stock<input name="stock" value="1" type="number" min="0" required /></label>
+          <label>Marca<input name="brand" value="{{ product.brand }}" required /></label>
+          <label>Fabricante<input name="manufacturer" value="{{ product.brand }}" required /></label>
+          <label>Modelo<input name="model" value="{{ product.sku_base }}" required /></label>
+          <label>Género<select name="gender" required><option selected>Mujer</option><option>Hombre</option><option>Sin género</option></select></label>
+        </div>
+        </div>
+        <div class="tab-pane fade product-tab-pane" id="ml-description-{{ loop.index }}" role="tabpanel">
+        <div class="form-grid form-grid-two">
+          <label>Fotos<input name="photo_url" value="{{ image_urls.main if image_urls else '' }}" type="url" required /></label>
+          <label>Descripción<textarea name="description" rows="4" required>{{ product.description }}</textarea></label>
+          <label>Diseño de la tela<select name="fabric_design" required>{% for option in marketplace_options.fabric_design %}<option{% if option == 'Lisa' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Color<select name="color" required>{% for option in marketplace_options.colors %}<option{% if option|lower == product.suggested_color|lower %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Tipo de cuello<select name="neck_type" required>{% for option in marketplace_options.neck_type %}<option{% if option == 'Redondo' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Material principal<select name="material" required>{% for option in marketplace_options.material %}<option{% if option == 'Poliéster' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Composición<input name="composition" value="100% Poliéster" required /></label>
+        </div>
+        </div>
+        <div class="tab-pane fade product-tab-pane" id="ml-shipping-{{ loop.index }}" role="tabpanel">
+        <div class="form-grid form-grid-two">
+          <label>Moneda<select name="currency" required>{% for option in marketplace_options.currency %}<option{% if option == '$' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Tipo de publicación<select name="listing_type" required>{% for option in marketplace_options.listing_type %}<option{% if option == 'Clásica' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Forma de envío<select name="shipping_method" required>{% for option in marketplace_options.shipping_method %}<option selected>{{ option }}</option>{% endfor %}</select></label>
+          <label>Costo de envío<select name="shipping_cost" required><option value="">Seleccionar</option>{% for option in marketplace_options.shipping_cost %}<option>{{ option }}</option>{% endfor %}</select></label>
+          <label>Retiro en persona<select name="pickup" required><option value="">Seleccionar</option>{% for option in marketplace_options.pickup %}<option>{{ option }}</option>{% endfor %}</select></label>
+        </div>
+        </div>
+        <div class="tab-pane fade product-tab-pane" id="ml-warranty-{{ loop.index }}" role="tabpanel">
+        <div class="form-grid form-grid-two">
+          <label>Tipo de garantía<select name="warranty_type" required>{% for option in marketplace_options.warranty_type %}<option{% if option == 'Garantía del vendedor' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Tiempo garantía<input name="warranty_time" value="6" type="number" min="1" required /></label>
+          <label>Unidad garantía<select name="warranty_unit" required>{% for option in marketplace_options.warranty_unit %}<option{% if option == 'meses' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Personalizado<select name="personalized" required>{% for option in marketplace_options.personalized %}<option{% if option == 'No' %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+        </div>
+        </div>
+        </div>
+      </form>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-primary" data-bs-dismiss="modal">Guardar variante</button></div>
+  </div></div>
+</div>
+{% endfor %}
+
+<section class="card generate-products-card"><p class="eyebrow">Resultado</p><h2>Generar plantilla Mercado Libre</h2><p>Completa y guarda todas las variantes antes de generar el Excel.</p><button type="submit" class="generate-product-button" id="generate-ml-button" form="ml-product-form-1"{% if not template %} disabled{% endif %}>Generar plantilla · {{ product.sku_base }}</button></section>
+
+<section class="card outputs-card"><p class="eyebrow">Planillas generadas</p><h2>Descargas del SKU Base {{ product.sku_base }}</h2>{% if outputs %}<ul class="document-list">{% for output in outputs %}<li><span>{{ output.original_name }}</span><small>{{ output.created_at }}</small><a href="/product-outputs/{{ output.id }}/download">Descargar</a></li>{% endfor %}</ul>{% else %}<p class="muted">Todavía no hay planillas generadas para este producto.</p>{% endif %}</section>
+
+<script>
+  const mlForms = [...document.querySelectorAll('.ml-product-form')];
+  const mlButton = document.getElementById('generate-ml-button');
+  const eanCodes = {{ product.variants|length }};
+  function mlStateKey(sku) { return `mercado-libre-form:${sku}`; }
+  function updateMlForm() {
+    const complete = mlForms.length === eanCodes && mlForms.every((form) => form.checkValidity() && form.querySelector('.variant-ean').value.trim());
+    mlButton.disabled = !complete || !{{ 'true' if template else 'false' }};
+    if (mlForms[0]) mlForms[0].querySelector('.all-ean-codes').value = mlForms.map((form) => form.querySelector('.variant-ean').value.trim()).join('\n');
+  }
+  mlForms.forEach((form, index) => {
+    const sku = form.closest('.modal').querySelector('.modal-title').textContent.split(' · ')[0];
+    const saved = JSON.parse(localStorage.getItem(mlStateKey(sku)) || 'null');
+    if (saved) Object.entries(saved).forEach(([name, value]) => { if (form.elements[name]) form.elements[name].value = value; });
+    if (!form.querySelector('.variant-ean').value) {
+      fetch(`/ean-codes?number_of_codes=${eanCodes}`).then((response) => response.json()).then((payload) => { form.querySelector('.variant-ean').value = payload.codes[index] || ''; updateMlForm(); });
+    }
+    form.addEventListener('input', () => { localStorage.setItem(mlStateKey(sku), JSON.stringify(Object.fromEntries(new FormData(form).entries()))); updateMlForm(); });
+    form.addEventListener('change', updateMlForm);
+  });
+  document.getElementById('ml-product-form-1')?.addEventListener('submit', updateMlForm);
+  updateMlForm();
+</script>
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Plantilla Mercado Libre | Planillas{% endblock %}
+{% block content %}
+<a class="back-link" href="/mercado-libre">← Volver a Mercado Libre</a>
+<section class="intro">
+  <p class="eyebrow">Configuración única</p>
+  <h1>Plantilla de Mercado Libre</h1>
+  <p>Sube la plantilla oficial de la categoría Uniformes para Médicos. Se conservarán sus hojas, listas, fórmulas y validaciones.</p>
+</section>
+{% if message %}<section class="notice">{{ message }}</section>{% endif %}
+<section class="card">
+  {% if template %}
+  <p><strong>Plantilla activa:</strong> {{ template.original_name }}</p>
+  <p class="muted">Cargada: {{ template.uploaded_at }}</p>
+  {% else %}
+  <p class="required-note">No hay una plantilla de Mercado Libre configurada.</p>
+  {% endif %}
+  <form class="upload-inline" method="post" action="/mercado-libre-templates" enctype="multipart/form-data">
+    <input name="file" type="file" accept=".xlsx" required />
+    <button type="submit">{% if template %}Actualizar plantilla{% else %}Cargar plantilla{% endif %}</button>
+  </form>
+</section>
+{% endblock %}

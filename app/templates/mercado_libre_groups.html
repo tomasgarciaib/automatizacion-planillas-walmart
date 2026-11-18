@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Mercado Libre | Planillas{% endblock %}
+{% block content %}
+<a class="back-link" href="/">← Volver a marketplaces</a>
+<section class="intro">
+  <p class="eyebrow">Mercado Libre</p>
+  <h1>Grupos de trabajo</h1>
+  <p>Consulta el avance de publicación de los SKU en las cuentas del grupo.</p>
+  {% if source_sheet_url %}<p class="source-link"><a href="{{ source_sheet_url }}" target="_blank" rel="noreferrer">Abrir hoja de seguimiento en Drive</a></p>{% endif %}
+</section>
+{% if source_error %}
+<section class="notice notice-error"><strong>No se pudo leer Drive.</strong> {{ source_error }}</section>
+{% else %}
+<section class="work-groups" aria-label="Grupos de Mercado Libre">
+  <a class="work-group-button" href="/mercado-libre/ripholia-competitivos-15">
+    <span><strong>Ripholia competitivos 15%</strong><small>Seguimiento de publicación</small></span>
+    <em>{{ pending_count }} SKU pendientes</em>
+  </a>
+</section>
+{% endif %}
+{% endblock %}

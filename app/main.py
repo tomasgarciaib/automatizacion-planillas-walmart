@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
 from urllib.parse import quote, urlencode
@@ -19,7 +20,13 @@ from app.services.campaigns import (
 )
 from app.services.ean import generate_ean13_massive, validate_ean13
 from app.services.files import save_upload
-from app.services.image_urls import ImageUrlsError, fetch_image_urls
+from app.services.image_urls import ImageUrlsError, ProductImageUrls, fetch_image_urls
+from app.services.mercado_libre import (
+    MercadoLibreItem,
+    MercadoLibreSourceError,
+    MERCADO_LIBRE_OPTIONS,
+    fetch_mercado_libre_items,
+)
 from app.services.source_products import (
     ProductVariant,
     SourceProduct,
@@ -50,6 +57,15 @@ WARRANTY_CONDITION = (
     "no cubre el desgaste natural por el uso diario, daños por mal lavado (como manchas "
     "de cloro), quemaduras de plancha, enganches accidentales ni el uso de la prenda para "
     "fines comerciales o de lucro"
+)
+ALPARGATAS_WARRANTY_CONDITION = (
+    "Garant\u00eda legal por fallas de fabricaci\u00f3n, con un plazo de 6 meses desde la recepci\u00f3n del producto. "
+    "\u00bfQu\u00e9 cubre? Defectos de fabricaci\u00f3n, como costuras descosidas, desprendimiento prematuro de la suela, "
+    "fallas en las uniones entre la suela y el tejido o defectos en los materiales que afecten el uso normal de las alpargatas. "
+    "Tus opciones: Cambio del producto o devoluci\u00f3n del dinero, seg\u00fan tu elecci\u00f3n. "
+    "Exclusiones: No cubre desgaste natural de la suela, deterioro por uso prolongado, da\u00f1os por lavado inadecuado, "
+    "exposici\u00f3n excesiva al agua o al calor, deformaciones por uso incorrecto, cortes, raspaduras o da\u00f1os accidentales "
+    "derivados del uso diario, siempre que no correspondan a defectos de fabricaci\u00f3n."
 )
 
 
@@ -95,6 +111,167 @@ def marketplace_selector(request: Request):
     return templates.TemplateResponse(request, "marketplaces.html", {})
 
 
+@app.get("/mercado-libre", response_class=HTMLResponse)
+def mercado_libre_groups(
+    request: Request,
+    settings: Settings = Depends(app_settings),
+):
+    """Muestra los grupos de seguimiento disponibles para Mercado Libre."""
+    source_error = None
+    pending_count = 0
+    try:
+        items = fetch_mercado_libre_items(
+            settings.ripholia_competitivos_15_sheet_csv_url
+        )
+        pending_count = sum(
+            item.all_uploaded_status.casefold() != "subida correctamente"
+            for item in items
+        )
+    except MercadoLibreSourceError as error:
+        source_error = str(error)
+
+    return templates.TemplateResponse(
+        request,
+        "mercado_libre_groups.html",
+        {
+            "pending_count": pending_count,
+            "source_error": source_error,
+            "source_sheet_url": settings.ripholia_competitivos_15_sheet_web_url,
+        },
+    )
+
+
+@app.get("/mercado-libre/ripholia-competitivos-15", response_class=HTMLResponse)
+def mercado_libre_competitivos(
+    request: Request,
+    q: str = "",
+    responsible: str | None = None,
+    crazy_status: str | None = None,
+    abizi_status: str | None = None,
+    ofertas_status: str | None = None,
+    settings: Settings = Depends(app_settings),
+):
+    """Muestra el seguimiento de publicación de Ripholia Competitivos 15%."""
+    source_error = None
+    product_source_error = None
+    items: list[MercadoLibreItem] = []
+    products: list[SourceProduct] = []
+    try:
+        items = fetch_mercado_libre_items(
+            settings.ripholia_competitivos_15_sheet_csv_url
+        )
+    except MercadoLibreSourceError as error:
+        source_error = str(error)
+    try:
+        products = fetch_products(settings.source_sheet_csv_url)
+    except SourceProductsError as error:
+        product_source_error = str(error)
+
+    products_by_base_sku = {
+        product.sku_base.casefold(): product for product in products
+    }
+    products_by_tracking_sku = {
+        item.sku: products_by_base_sku.get(_mercado_libre_product_key(item.sku))
+        for item in items
+    }
+
+    responsible_options = sorted(
+        {item.responsible for item in items if item.responsible},
+        key=str.casefold,
+    )
+    selected_responsible = responsible or "__all__"
+    selected_items = items
+    if selected_responsible == "__empty__":
+        selected_items = [item for item in selected_items if not item.responsible.strip()]
+    elif selected_responsible != "__all__":
+        selected_items = [
+            item
+            for item in selected_items
+            if item.responsible.casefold() == selected_responsible.casefold()
+        ]
+
+    status_filters = (
+        ("crazy_status", crazy_status, "crazy_status"),
+        ("abizi_status", abizi_status, "abizi_status"),
+        ("ofertas_status", ofertas_status, "ofertas_status"),
+    )
+    for field_name, selected, _ in status_filters:
+        if selected == "__empty__":
+            selected_items = [
+                item for item in selected_items if not getattr(item, field_name).strip()
+            ]
+        elif selected and selected != "__all__":
+            selected_items = [
+                item
+                for item in selected_items
+                if getattr(item, field_name).casefold() == selected.casefold()
+            ]
+
+    query = q.strip().casefold()
+    if query:
+        selected_items = [
+            item
+            for item in selected_items
+            if query in item.sku.casefold()
+            or query in item.responsible.casefold()
+            or query in item.note.casefold()
+            or (
+                products_by_tracking_sku.get(item.sku)
+                and (
+                    query in products_by_tracking_sku[item.sku].sku_base.casefold()
+                    or query in products_by_tracking_sku[item.sku].description.casefold()
+                    or query in products_by_tracking_sku[item.sku].brand.casefold()
+                )
+            )
+        ]
+
+    sku_items = []
+    for item in selected_items:
+        product = products_by_tracking_sku.get(item.sku)
+        if product:
+            for variant in product.variants:
+                sku_items.append(
+                    {"product": product, "variant": variant, "tracking": item}
+                )
+
+    def options(field_name: str) -> list[str]:
+        return sorted(
+            {getattr(item, field_name) for item in items if getattr(item, field_name)},
+            key=str.casefold,
+        )
+
+    return templates.TemplateResponse(
+        request,
+        "mercado_libre_products.html",
+        {
+            "items": selected_items,
+            "sku_items": sku_items,
+            "query": q,
+            "group_name": "Ripholia competitivos 15%",
+            "group_path": "/mercado-libre/ripholia-competitivos-15",
+            "source_sheet_url": settings.ripholia_competitivos_15_sheet_web_url,
+            "source_error": source_error,
+            "product_source_error": product_source_error,
+            "products_by_tracking_sku": products_by_tracking_sku,
+            "responsible_options": responsible_options,
+            "selected_responsible": selected_responsible,
+            "status_filters": [
+                {
+                    "field": field_name,
+                    "selected": selected or "__all__",
+                    "options": options(field_name),
+                    "label": label,
+                }
+                for field_name, selected, label in (
+                    ("crazy_status", crazy_status, "Crazy Family"),
+                    ("abizi_status", abizi_status, "Abizi"),
+                    ("ofertas_status", ofertas_status, "Ofertas"),
+                )
+            ],
+        },
+    )
+
+
 @app.get("/walmart", response_class=HTMLResponse)
 def walmart_groups(
     request: Request,
@@ -105,6 +282,14 @@ def walmart_groups(
     pending_count = 0
     ripholia_15_source_error = None
     ripholia_15_pending_count = 0
+    alpargatas_15_source_error = None
+    alpargatas_15_pending_count = 0
+    albalux_15_source_error = None
+    albalux_15_pending_count = 0
+    albalux_35_source_error = None
+    albalux_35_pending_count = 0
+    alpargatas_iberia_35_duplicados_source_error = None
+    alpargatas_iberia_35_duplicados_pending_count = 0
     try:
         products = fetch_products(settings.source_sheet_csv_url)
         pending_count = sum(
@@ -123,6 +308,43 @@ def walmart_groups(
         )
     except SourceProductsError as error:
         ripholia_15_source_error = str(error)
+    try:
+        products = fetch_products(settings.alpargatas_15_sheet_csv_url)
+        alpargatas_15_pending_count = sum(
+            len(product.variants)
+            for product in products
+            if not product.responsible.strip()
+        )
+    except SourceProductsError as error:
+        alpargatas_15_source_error = str(error)
+    for group_name, csv_url in (
+        ("albalux_15", settings.albalux_15_sheet_csv_url),
+        ("albalux_35", settings.albalux_35_sheet_csv_url),
+        (
+            "alpargatas_iberia_35_duplicados",
+            settings.alpargatas_iberia_35_duplicados_sheet_csv_url,
+        ),
+    ):
+        try:
+            products = fetch_products(csv_url)
+            pending_count = sum(
+                len(product.variants)
+                for product in products
+                if not product.responsible.strip()
+            )
+            if group_name == "albalux_15":
+                albalux_15_pending_count = pending_count
+            elif group_name == "albalux_35":
+                albalux_35_pending_count = pending_count
+            else:
+                alpargatas_iberia_35_duplicados_pending_count = pending_count
+        except SourceProductsError as error:
+            if group_name == "albalux_15":
+                albalux_15_source_error = str(error)
+            elif group_name == "albalux_35":
+                albalux_35_source_error = str(error)
+            else:
+                alpargatas_iberia_35_duplicados_source_error = str(error)
 
     return templates.TemplateResponse(
         request,
@@ -132,6 +354,14 @@ def walmart_groups(
             "source_error": source_error,
             "ripholia_15_pending_count": ripholia_15_pending_count,
             "ripholia_15_source_error": ripholia_15_source_error,
+            "alpargatas_15_pending_count": alpargatas_15_pending_count,
+            "alpargatas_15_source_error": alpargatas_15_source_error,
+            "albalux_15_pending_count": albalux_15_pending_count,
+            "albalux_15_source_error": albalux_15_source_error,
+            "albalux_35_pending_count": albalux_35_pending_count,
+            "albalux_35_source_error": albalux_35_source_error,
+            "alpargatas_iberia_35_duplicados_pending_count": alpargatas_iberia_35_duplicados_pending_count,
+            "alpargatas_iberia_35_duplicados_source_error": alpargatas_iberia_35_duplicados_source_error,
         },
     )
 
@@ -189,6 +419,118 @@ def walmart_group_ripholia_15(
         source_web_url=settings.ripholia_15_sheet_web_url,
         group_path="/walmart/ripholia-15",
         group_name="Ripholia 15",
+    )
+
+
+@app.get("/walmart/alpargatas-15", response_class=HTMLResponse)
+def walmart_group_alpargatas_15(
+    request: Request,
+    q: str = "",
+    show_all: bool = False,
+    responsible: str | None = None,
+    drive_status: str | None = None,
+    abizi_status: str | None = None,
+    crazy_status: str | None = None,
+    ofertas_status: str | None = None,
+    settings: Settings = Depends(app_settings),
+):
+    return _walmart_group(
+        request,
+        q=q,
+        show_all=show_all,
+        responsible=responsible,
+        drive_status=drive_status,
+        abizi_status=abizi_status,
+        crazy_status=crazy_status,
+        ofertas_status=ofertas_status,
+        source_csv_url=settings.alpargatas_15_sheet_csv_url,
+        source_web_url=settings.alpargatas_15_sheet_web_url,
+        group_path="/walmart/alpargatas-15",
+        group_name="Alpargatas 15",
+    )
+
+
+@app.get("/walmart/albalux-15", response_class=HTMLResponse)
+def walmart_group_albalux_15(
+    request: Request,
+    q: str = "",
+    show_all: bool = False,
+    responsible: str | None = None,
+    drive_status: str | None = None,
+    abizi_status: str | None = None,
+    crazy_status: str | None = None,
+    ofertas_status: str | None = None,
+    settings: Settings = Depends(app_settings),
+):
+    return _walmart_group(
+        request,
+        q=q,
+        show_all=show_all,
+        responsible=responsible,
+        drive_status=drive_status,
+        abizi_status=abizi_status,
+        crazy_status=crazy_status,
+        ofertas_status=ofertas_status,
+        source_csv_url=settings.albalux_15_sheet_csv_url,
+        source_web_url=settings.albalux_15_sheet_web_url,
+        group_path="/walmart/albalux-15",
+        group_name="Albalux 15",
+    )
+
+
+@app.get("/walmart/albalux-35", response_class=HTMLResponse)
+def walmart_group_albalux_35(
+    request: Request,
+    q: str = "",
+    show_all: bool = False,
+    responsible: str | None = None,
+    drive_status: str | None = None,
+    abizi_status: str | None = None,
+    crazy_status: str | None = None,
+    ofertas_status: str | None = None,
+    settings: Settings = Depends(app_settings),
+):
+    return _walmart_group(
+        request,
+        q=q,
+        show_all=show_all,
+        responsible=responsible,
+        drive_status=drive_status,
+        abizi_status=abizi_status,
+        crazy_status=crazy_status,
+        ofertas_status=ofertas_status,
+        source_csv_url=settings.albalux_35_sheet_csv_url,
+        source_web_url=settings.albalux_35_sheet_web_url,
+        group_path="/walmart/albalux-35",
+        group_name="Albalux 35",
+    )
+
+
+@app.get("/walmart/alpargatas-iberia-35-duplicados", response_class=HTMLResponse)
+def walmart_group_alpargatas_iberia_35_duplicados(
+    request: Request,
+    q: str = "",
+    show_all: bool = False,
+    responsible: str | None = None,
+    drive_status: str | None = None,
+    abizi_status: str | None = None,
+    crazy_status: str | None = None,
+    ofertas_status: str | None = None,
+    settings: Settings = Depends(app_settings),
+):
+    return _walmart_group(
+        request,
+        q=q,
+        show_all=show_all,
+        responsible=responsible,
+        drive_status=drive_status,
+        abizi_status=abizi_status,
+        crazy_status=crazy_status,
+        ofertas_status=ofertas_status,
+        source_csv_url=settings.alpargatas_iberia_35_duplicados_sheet_csv_url,
+        source_web_url=settings.alpargatas_iberia_35_duplicados_sheet_web_url,
+        group_path="/walmart/alpargatas-iberia-35-duplicados",
+        group_name="Alpargatas Iberia 35 duplicados",
     )
 
 
@@ -300,18 +642,35 @@ def _walmart_group(
     )
 
 
-def _sku_ml_url(sku_ml: str, message: str | None = None) -> str:
+def _sku_ml_url(
+    sku_ml: str, message: str | None = None, source_group: str | None = None
+) -> str:
     url = f"/sku-ml/{quote(sku_ml, safe='')}"
-    return f"{url}?{urlencode({'message': message})}" if message else url
+    params = {}
+    if message:
+        params["message"] = message
+    if source_group:
+        params["source_group"] = source_group
+    return f"{url}?{urlencode(params)}" if params else url
+
+
+def _mercado_libre_product_key(sku_base: str) -> str:
+    """Convierte el SKU de campaña RIP-101-1 al SKU base L-101-1."""
+    normalized = sku_base.strip()
+    if normalized.casefold().startswith("rip-"):
+        return f"L-{normalized[4:]}".casefold()
+    return normalized.casefold()
 
 
 def _format_price(value: object) -> str:
     return f"${int(value):,}".replace(",", ".")
 
 
-def _format_walmart_parent_sku(sku_base: str) -> str:
-    """Agrega el identificador RIP al SKU padre usado por Walmart."""
+def _format_walmart_parent_sku(sku_base: str, *, add_rip: bool = True) -> str:
+    """Formatea el SKU padre según la convención del marketplace."""
     normalized = sku_base.strip()
+    if not add_rip:
+        return normalized
     if RIPHOLIA_SKU_MARKER in normalized.upper():
         return normalized
     prefix, separator, suffix = normalized.partition("-")
@@ -333,11 +692,14 @@ def _image_sheet_sku(sku_base: str) -> str:
 def _get_source_product(
     settings: Settings, sku_ml: str, source_group: str = "ripholia-duplicados-35"
 ) -> tuple[SourceProduct, ProductVariant]:
-    source_csv_url = (
-        settings.ripholia_15_sheet_csv_url
-        if source_group == "ripholia-15"
-        else settings.source_sheet_csv_url
-    )
+    source_csv_urls = {
+        "ripholia-15": settings.ripholia_15_sheet_csv_url,
+        "alpargatas-15": settings.alpargatas_15_sheet_csv_url,
+        "albalux-15": settings.albalux_15_sheet_csv_url,
+        "albalux-35": settings.albalux_35_sheet_csv_url,
+        "alpargatas-iberia-35-duplicados": settings.alpargatas_iberia_35_duplicados_sheet_csv_url,
+    }
+    source_csv_url = source_csv_urls.get(source_group, settings.source_sheet_csv_url)
     try:
         return get_product_by_sku_ml(
             fetch_products(source_csv_url), sku_ml
@@ -365,10 +727,17 @@ def _build_product_rows(
     material: str,
     features: str,
     keywords: str,
+    brand: str,
+    price: Decimal,
+    height_cm: Decimal,
+    width_cm: Decimal,
+    depth_cm: Decimal,
+    shipping_weight_kg: Decimal,
+    selected_variant_sku: str,
+    selected_variant_size: str,
 ) -> list[dict[str, object]]:
     """Convierte un producto de Drive al mapeo de columnas de Vestuario."""
     rows: list[dict[str, object]] = []
-    walmart_parent_sku = _format_walmart_parent_sku(product.sku_base)
     for index, variant in enumerate(product.variants):
         rows.append(
             {
@@ -376,19 +745,19 @@ def _build_product_rows(
                 "E": "EAN",
                 "F": ean_codes[index],
                 "G": product_name,
-                "H": product.brand,
-                "I": product.price,
-                "J": product.height_cm,
+                "H": brand,
+                "I": price,
+                "J": height_cm,
                 "K": "cm",
-                "L": product.width_cm,
+                "L": width_cm,
                 "M": "cm",
-                "N": product.depth_cm,
+                "N": depth_cm,
                 "O": "cm",
-                "P": product.shipping_weight_kg,
+                "P": shipping_weight_kg,
                 "Q": 1,
                 "R": "un",
                 "S": "CL - Chile",
-                "T": product.brand,
+                "T": brand,
                 "U": warranty_text,
                 "V": main_image_url,
                 "W": image_2_url,
@@ -405,12 +774,78 @@ def _build_product_rows(
                 "AH": model,
                 "AI": features,
                 "AJ": keywords,
-                "AR": variant.size,
+                "AR": selected_variant_size if variant.sku.casefold() == selected_variant_sku.casefold() else variant.size,
                 "AS": "Adulto",
                 "EY": variant_group_id,
                 "EZ": "Color",
                 "FA": "Talla de ropa",
                 "FB": "Sí" if index == 0 else "No",
+            }
+        )
+    return rows
+
+
+def _build_mercado_libre_rows(
+    product: SourceProduct,
+    *,
+    product_name: str,
+    ean_codes: list[str],
+    condition: str,
+    photo_url: str,
+    description: str,
+    listing_type: str,
+    currency: str,
+    shipping_method: str,
+    shipping_cost: str,
+    pickup: str,
+    warranty_type: str,
+    warranty_time: str,
+    warranty_unit: str,
+    manufacturer: str,
+    model: str,
+    gender: str,
+    brand: str,
+    color: str,
+    fabric_design: str,
+    neck_type: str,
+    material: str,
+    composition: str,
+    personalized: str,
+    stock: int,
+    price: Decimal,
+) -> list[dict[str, object]]:
+    """Mapea los datos del formulario a la plantilla masiva de Mercado Libre."""
+    rows: list[dict[str, object]] = []
+    for index, variant in enumerate(product.variants):
+        rows.append(
+            {
+                "A": product_name,
+                "C": condition,
+                "D": ean_codes[index],
+                "E": color,
+                "F": fabric_design,
+                "G": variant.size,
+                "H": photo_url,
+                "I": variant.sku,
+                "J": stock,
+                "K": price,
+                "L": currency,
+                "M": description,
+                "N": listing_type,
+                "P": shipping_method,
+                "Q": shipping_cost,
+                "R": pickup,
+                "S": warranty_type,
+                "T": warranty_time,
+                "U": warranty_unit,
+                "V": manufacturer,
+                "W": model,
+                "X": gender,
+                "Y": brand,
+                "Z": neck_type,
+                "AA": material,
+                "AB": composition,
+                "AC": personalized,
             }
         )
     return rows
@@ -425,21 +860,67 @@ def sku_ml_detail(
     settings: Settings = Depends(app_settings),
 ):
     product, selected_variant = _get_source_product(settings, sku_ml, source_group)
+    image_urls = None
+    image_urls_error = None
+    try:
+        image_urls = fetch_image_urls(settings.image_sheet_csv_url, _image_sheet_sku(product.sku_base))
+    except ImageUrlsError as error:
+        image_urls_error = str(error)
     source_web_url = (
         settings.ripholia_15_sheet_web_url
         if source_group == "ripholia-15"
+        else settings.alpargatas_15_sheet_web_url
+        if source_group == "alpargatas-15"
+        else settings.albalux_15_sheet_web_url
+        if source_group == "albalux-15"
+        else settings.albalux_35_sheet_web_url
+        if source_group == "albalux-35"
+        else settings.alpargatas_iberia_35_duplicados_sheet_web_url
+        if source_group == "alpargatas-iberia-35-duplicados"
+        else settings.ripholia_competitivos_15_sheet_web_url
+        if source_group == "mercado-libre-ripholia-15"
         else settings.source_sheet_web_url
     )
     group_path = (
         "/walmart/ripholia-15"
         if source_group == "ripholia-15"
+        else "/walmart/alpargatas-15"
+        if source_group == "alpargatas-15"
+        else "/walmart/albalux-15"
+        if source_group == "albalux-15"
+        else "/walmart/albalux-35"
+        if source_group == "albalux-35"
+        else "/walmart/alpargatas-iberia-35-duplicados"
+        if source_group == "alpargatas-iberia-35-duplicados"
+        else "/mercado-libre/ripholia-competitivos-15"
+        if source_group == "mercado-libre-ripholia-15"
         else "/walmart/ripholia-duplicados-35"
     )
-    group_name = "Ripholia 15" if source_group == "ripholia-15" else "Ripholia duplicados 35"
+    group_name = (
+        "Ripholia 15"
+        if source_group == "ripholia-15"
+        else "Alpargatas 15"
+        if source_group == "alpargatas-15"
+        else "Albalux 15"
+        if source_group == "albalux-15"
+        else "Albalux 35"
+        if source_group == "albalux-35"
+        else "Alpargatas Iberia 35 duplicados"
+        if source_group == "alpargatas-iberia-35-duplicados"
+        else "Ripholia competitivos 15%"
+        if source_group == "mercado-libre-ripholia-15"
+        else "Ripholia duplicados 35"
+    )
     with get_connection(settings.database_path) as connection:
+        template_category = (
+            "MercadoLibre-UniformesMedicos"
+            if source_group == "mercado-libre-ripholia-15"
+            else "Vestuario"
+        )
         template = connection.execute(
             "SELECT id, original_name, stored_name, uploaded_at "
-            "FROM walmart_templates WHERE category = 'Vestuario' ORDER BY id DESC LIMIT 1"
+            "FROM walmart_templates WHERE category = ? ORDER BY id DESC LIMIT 1",
+            (template_category,),
         ).fetchone()
         if template and not (settings.uploads_dir / Path(template["stored_name"]).name).is_file():
             template = None
@@ -450,12 +931,19 @@ def sku_ml_detail(
         ).fetchall()
     return templates.TemplateResponse(
         request,
-        "product_detail.html",
+        "mercado_libre_product_detail.html"
+        if source_group == "mercado-libre-ripholia-15"
+        else "product_detail.html",
         {
             "product": product,
             "selected_variant": selected_variant,
-            "walmart_parent_sku": _format_walmart_parent_sku(product.sku_base),
+            "walmart_parent_sku": _format_walmart_parent_sku(
+                product.sku_base,
+                add_rip=source_group != "alpargatas-15",
+            ),
             "image_sheet_sku": _image_sheet_sku(product.sku_base),
+            "image_urls": image_urls,
+            "image_urls_error": image_urls_error,
             "template": template,
             "outputs": outputs,
             "message": message,
@@ -464,6 +952,15 @@ def sku_ml_detail(
             "source_group": source_group,
             "group_path": group_path,
             "group_name": group_name,
+            "default_warranty_condition": (
+                ALPARGATAS_WARRANTY_CONDITION
+                if source_group == "alpargatas-15"
+                else WARRANTY_CONDITION
+            ),
+            "legacy_warranty_condition": WARRANTY_CONDITION,
+            "is_mercado_libre": source_group == "mercado-libre-ripholia-15",
+            "template_category": template_category,
+            "marketplace_options": MERCADO_LIBRE_OPTIONS,
         },
     )
 
@@ -519,6 +1016,244 @@ async def upload_walmart_template(
     )
 
 
+@app.post("/mercado-libre/sku-ml/{sku_ml}/generate")
+def generate_mercado_libre_template(
+    sku_ml: str,
+    source_group: str = Form("mercado-libre-ripholia-15"),
+    template_id: int = Form(...),
+    product_name: str = Form(...),
+    ean_codes: str = Form(...),
+    condition: str = Form("Nuevo"),
+    photo_url: str = Form(""),
+    description: str = Form(""),
+    fabric_design: str = Form("Lisa"),
+    shipping_cost: str = Form(""),
+    pickup: str = Form(""),
+    warranty_type: str = Form("Garantía del vendedor"),
+    warranty_time: str = Form("6"),
+    warranty_unit: str = Form("meses"),
+    manufacturer: str = Form("Ripholia"),
+    model: str = Form(""),
+    gender: str = Form("Mujer"),
+    brand: str = Form(""),
+    color: str = Form(""),
+    neck_type: str = Form("Redondo"),
+    material: str = Form(""),
+    composition: str = Form(""),
+    personalized: str = Form("No"),
+    stock: int = Form(1),
+    price: str = Form(""),
+    currency: str = Form("$"),
+    listing_type: str = Form("Clásica"),
+    shipping_method: str = Form("Mercado Envíos"),
+    settings: Settings = Depends(app_settings),
+):
+    try:
+        product, _ = _get_source_product(settings, sku_ml, source_group)
+    except HTTPException as error:
+        return RedirectResponse(
+            _sku_ml_url(sku_ml, str(error.detail), source_group), status_code=303
+        )
+
+    codes = [line.strip() for line in ean_codes.splitlines() if line.strip()]
+    if len(codes) != len(product.variants):
+        return RedirectResponse(
+            _sku_ml_url(
+                sku_ml,
+                f"Debes ingresar un código universal por cada variante ({len(product.variants)}).",
+                source_group,
+            ),
+            status_code=303,
+        )
+    if len(set(codes)) != len(codes) or any(not validate_ean13(code) for code in codes):
+        return RedirectResponse(
+            _sku_ml_url(sku_ml, "Los códigos deben ser EAN-13 válidos y únicos.", source_group),
+            status_code=303,
+        )
+
+    option_fields = {
+        "Condición": (condition, MERCADO_LIBRE_OPTIONS["condition"]),
+        "Diseño de la tela": (fabric_design, MERCADO_LIBRE_OPTIONS["fabric_design"]),
+        "Moneda": (currency, MERCADO_LIBRE_OPTIONS["currency"]),
+        "Tipo de publicación": (listing_type, MERCADO_LIBRE_OPTIONS["listing_type"]),
+        "Forma de envío": (shipping_method, MERCADO_LIBRE_OPTIONS["shipping_method"]),
+        "Costo de envío": (shipping_cost, MERCADO_LIBRE_OPTIONS["shipping_cost"]),
+        "Retiro en persona": (pickup, MERCADO_LIBRE_OPTIONS["pickup"]),
+        "Tipo de garantía": (warranty_type, MERCADO_LIBRE_OPTIONS["warranty_type"]),
+        "Unidad de garantía": (warranty_unit, MERCADO_LIBRE_OPTIONS["warranty_unit"]),
+        "Género": (gender, MERCADO_LIBRE_OPTIONS["gender"]),
+        "Color": (color, MERCADO_LIBRE_OPTIONS["colors"]),
+        "Tipo de cuello": (neck_type, MERCADO_LIBRE_OPTIONS["neck_type"]),
+        "Material principal": (material, MERCADO_LIBRE_OPTIONS["material"]),
+        "Personalizado": (personalized, MERCADO_LIBRE_OPTIONS["personalized"]),
+    }
+    invalid_options = [
+        label for label, (value, options) in option_fields.items()
+        if value.strip() not in options
+    ]
+    if invalid_options:
+        return RedirectResponse(
+            _sku_ml_url(
+                sku_ml,
+                f"Opción no válida en: {', '.join(invalid_options)}.",
+                source_group,
+            ),
+            status_code=303,
+        )
+
+    values = {
+        "Título": product_name,
+        "Fotos": photo_url,
+        "Descripción": description,
+        "Color": color,
+        "Costo de envío": shipping_cost,
+        "Retiro en persona": pickup,
+        "Fabricante": manufacturer,
+        "Modelo": model or product.sku_base,
+        "Género": gender,
+        "Marca": brand or product.brand,
+        "Material principal": material,
+        "Composición": composition,
+        "Precio": price or str(product.price),
+    }
+    missing = [label for label, value in values.items() if not str(value).strip()]
+    if missing:
+        return RedirectResponse(
+            _sku_ml_url(sku_ml, f"Falta completar: {', '.join(missing)}.", source_group),
+            status_code=303,
+        )
+    try:
+        numeric_price = Decimal(str(values["Precio"]).replace(",", "."))
+    except InvalidOperation:
+        return RedirectResponse(
+            _sku_ml_url(sku_ml, "El precio no es válido.", source_group), status_code=303
+        )
+
+    with get_connection(settings.database_path) as connection:
+        template = connection.execute(
+            "SELECT original_name, stored_name FROM walmart_templates "
+            "WHERE id = ? AND category = 'MercadoLibre-UniformesMedicos'",
+            (template_id,),
+        ).fetchone()
+        if template is None:
+            return RedirectResponse(
+                _sku_ml_url(sku_ml, "La plantilla de Mercado Libre no está disponible.", source_group),
+                status_code=303,
+            )
+        source_path = settings.uploads_dir / Path(template["stored_name"]).name
+        if not source_path.is_file():
+            return RedirectResponse(
+                _sku_ml_url(sku_ml, "No se encontró la plantilla cargada.", source_group),
+                status_code=303,
+            )
+        stored_name = f"{uuid4().hex}.xlsx"
+        output_path = settings.uploads_dir / stored_name
+        try:
+            create_filled_product_template(
+                source_path,
+                output_path,
+                rows=_build_mercado_libre_rows(
+                    product,
+                    product_name=product_name.strip(),
+                    ean_codes=codes,
+                    condition=condition.strip(),
+                    photo_url=photo_url.strip(),
+                    description=description.strip(),
+                    listing_type=listing_type.strip(),
+                    currency=currency.strip(),
+                    shipping_method=shipping_method.strip(),
+                    shipping_cost=shipping_cost.strip(),
+                    pickup=pickup.strip(),
+                    warranty_type=warranty_type.strip(),
+                    warranty_time=warranty_time.strip(),
+                    warranty_unit=warranty_unit.strip(),
+                    manufacturer=manufacturer.strip(),
+                    model=(model.strip() or product.sku_base),
+                    gender=gender.strip(),
+                    brand=(brand.strip() or product.brand),
+                    color=color.strip(),
+                    fabric_design=fabric_design.strip(),
+                    neck_type=neck_type.strip(),
+                    material=material.strip(),
+                    composition=composition.strip(),
+                    personalized=personalized.strip(),
+                    stock=stock,
+                    price=numeric_price,
+                ),
+                sheet_name="Uniformes para Médicos",
+                data_start_row=7,
+                preserve_formula_columns={"B", "O", "AD", "AE"},
+            )
+        except TemplateProcessingError as error:
+            return RedirectResponse(
+                _sku_ml_url(sku_ml, str(error), source_group), status_code=303
+            )
+        display_name = f"{product.sku_base}-mercado-libre.xlsx"
+        connection.execute(
+            "INSERT INTO product_outputs (sku_base, original_name, stored_name) VALUES (?, ?, ?)",
+            (product.sku_base, display_name, stored_name),
+        )
+        connection.commit()
+    return RedirectResponse(
+        _sku_ml_url(sku_ml, "Planilla de Mercado Libre generada correctamente.", source_group),
+        status_code=303,
+    )
+
+
+@app.get("/mercado-libre/configuracion/plantilla", response_class=HTMLResponse)
+def mercado_libre_template_settings(
+    request: Request,
+    message: str | None = None,
+    settings: Settings = Depends(app_settings),
+):
+    with get_connection(settings.database_path) as connection:
+        template = connection.execute(
+            "SELECT original_name, uploaded_at FROM walmart_templates "
+            "WHERE category = 'MercadoLibre-UniformesMedicos' "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    return templates.TemplateResponse(
+        request,
+        "mercado_libre_template_settings.html",
+        {"template": template, "message": message},
+    )
+
+
+@app.post("/mercado-libre-templates")
+async def upload_mercado_libre_template(
+    file: UploadFile = File(...),
+    settings: Settings = Depends(app_settings),
+):
+    try:
+        stored_name = await save_upload(
+            file,
+            settings.uploads_dir,
+            max_bytes=settings.max_upload_mb * 1024 * 1024,
+        )
+    except ValueError as error:
+        return RedirectResponse(
+            "/mercado-libre/configuracion/plantilla?message=" + quote(str(error)),
+            status_code=303,
+        )
+
+    with get_connection(settings.database_path) as connection:
+        connection.execute(
+            "INSERT INTO walmart_templates (category, original_name, stored_name) "
+            "VALUES (?, ?, ?)",
+            (
+                "MercadoLibre-UniformesMedicos",
+                file.filename or "plantilla-mercado-libre.xlsx",
+                stored_name,
+            ),
+        )
+        connection.commit()
+    return RedirectResponse(
+        "/mercado-libre/configuracion/plantilla?message="
+        + quote("Plantilla de Mercado Libre actualizada."),
+        status_code=303,
+    )
+
+
 @app.post("/sku-ml/{sku_ml}/generate")
 def generate_product_template(
     sku_ml: str,
@@ -526,6 +1261,10 @@ def generate_product_template(
     template_id: int = Form(...),
     product_name: str = Form(...),
     image_sheet_sku: str = Form(...),
+    image_sheet_url: str = Form(""),
+    main_image_url: str = Form(""),
+    image_2_url: str = Form(""),
+    image_3_url: str = Form(""),
     number_of_codes: int = Form(...),
     ean_codes: str = Form(...),
     long_description: str = Form(...),
@@ -539,18 +1278,61 @@ def generate_product_template(
     material: str = Form(...),
     features: str = Form(...),
     keywords: str = Form(...),
+    brand: str = Form(""),
+    price: str = Form(""),
+    height_cm: str = Form(""),
+    width_cm: str = Form(""),
+    depth_cm: str = Form(""),
+    shipping_weight_kg: str = Form(""),
+    variant_size: str = Form(""),
     settings: Settings = Depends(app_settings),
 ):
-    product, _ = _get_source_product(settings, sku_ml, source_group)
-    warranty_text = WARRANTY_TEXT
-    warranty_condition = WARRANTY_CONDITION
+    def detail_url(message: str | None = None) -> str:
+        return _sku_ml_url(sku_ml, message, source_group)
+
+    product, selected_variant = _get_source_product(settings, sku_ml, source_group)
+    editable_values = {
+        "Marca": brand.strip() or product.brand,
+        "Precio": price.strip() or str(product.price),
+        "Alto": height_cm.strip() or str(product.height_cm),
+        "Ancho": width_cm.strip() or str(product.width_cm),
+        "Profundidad": depth_cm.strip() or str(product.depth_cm),
+        "Peso de envío": shipping_weight_kg.strip() or str(product.shipping_weight_kg),
+    }
     try:
-        image_urls = fetch_image_urls(settings.image_sheet_csv_url, image_sheet_sku)
-    except ImageUrlsError as error:
-        return RedirectResponse(_sku_ml_url(sku_ml, str(error)), status_code=303)
+        numeric_values = {
+            key: Decimal(value.replace(",", "."))
+            for key, value in editable_values.items()
+            if key != "Marca"
+        }
+    except InvalidOperation as error:
+        return RedirectResponse(detail_url("Los datos numéricos del producto no son válidos."), status_code=303)
+    entered_image_urls = (main_image_url.strip(), image_2_url.strip(), image_3_url.strip())
+    if all(entered_image_urls):
+        image_urls = ProductImageUrls(
+            sku_parent=image_sheet_sku.strip(),
+            main=entered_image_urls[0],
+            secondary=entered_image_urls[1],
+            secondary_1=entered_image_urls[2],
+        )
+    else:
+        try:
+            image_urls = fetch_image_urls(
+                image_sheet_url.strip() or settings.image_sheet_csv_url,
+                image_sheet_sku,
+            )
+        except ImageUrlsError as error:
+            return RedirectResponse(detail_url(str(error)), status_code=303)
 
     entered_values = {
         "Nombre del producto": product_name,
+        "Talla": variant_size.strip() or selected_variant.size,
+        "Marca": editable_values["Marca"],
+        "Precio": editable_values["Precio"],
+        "Alto": editable_values["Alto"],
+        "Ancho": editable_values["Ancho"],
+        "Profundidad": editable_values["Profundidad"],
+        "Peso de envío": editable_values["Peso de envío"],
         "Descripción larga": long_description,
         "Descripción corta": short_description,
         "Texto de garantía": warranty_text,
@@ -566,44 +1348,41 @@ def generate_product_template(
     missing = [label for label, value in entered_values.items() if not value.strip()]
     if missing:
         return RedirectResponse(
-            _sku_ml_url(sku_ml, f"Falta completar: {', '.join(missing)}."),
+            detail_url(f"Falta completar: {', '.join(missing)}."),
             status_code=303,
         )
 
     codes = [line.strip() for line in ean_codes.splitlines() if line.strip()]
     if number_of_codes != len(product.variants):
         return RedirectResponse(
-            _sku_ml_url(
-                sku_ml,
+            detail_url(
                 f"La cantidad de EAN se calcula automáticamente: este SKU padre tiene {len(product.variants)} SKU hijos.",
             ),
             status_code=303,
         )
     if number_of_codes != len(codes):
         return RedirectResponse(
-            _sku_ml_url(
-                sku_ml,
+            detail_url(
                 f"number_of_codes indica {number_of_codes}, pero se recibieron {len(codes)} códigos.",
             ),
             status_code=303,
         )
     if len(codes) != len(product.variants):
         return RedirectResponse(
-            _sku_ml_url(
-                sku_ml,
+            detail_url(
                 f"Debes pegar {len(product.variants)} códigos EAN, uno por cada variante.",
             ),
             status_code=303,
         )
     if len(set(codes)) != len(codes) or any(not validate_ean13(code) for code in codes):
         return RedirectResponse(
-            _sku_ml_url(sku_ml, "Los códigos deben ser EAN-13 válidos y únicos."),
+            detail_url("Los códigos deben ser EAN-13 válidos y únicos."),
             status_code=303,
         )
     image_url_values = (image_urls.main, image_urls.secondary, image_urls.secondary_1)
     if any(not value.lower().startswith(("https://", "http://")) for value in image_url_values):
         return RedirectResponse(
-            _sku_ml_url(sku_ml, "Las tres imágenes deben tener una URL que comience con http:// o https://."),
+            detail_url("Las tres imágenes deben tener una URL que comience con http:// o https://."),
             status_code=303,
         )
 
@@ -614,14 +1393,14 @@ def generate_product_template(
         ).fetchone()
         if template is None:
             return RedirectResponse(
-                _sku_ml_url(sku_ml, "La plantilla seleccionada ya no está disponible."),
+                detail_url("La plantilla seleccionada ya no está disponible."),
                 status_code=303,
             )
 
         source_path = settings.uploads_dir / Path(template["stored_name"]).name
         if not source_path.is_file():
             return RedirectResponse(
-                _sku_ml_url(sku_ml, "No se encontró el archivo de plantilla. Vuelve a cargarlo."),
+                detail_url("No se encontró el archivo de plantilla. Vuelve a cargarlo."),
                 status_code=303,
             )
 
@@ -650,10 +1429,18 @@ def generate_product_template(
                     material=material.strip(),
                     features=features.strip(),
                     keywords=keywords.strip(),
+                    brand=editable_values["Marca"],
+                    price=numeric_values["Precio"],
+                    height_cm=numeric_values["Alto"],
+                    width_cm=numeric_values["Ancho"],
+                    depth_cm=numeric_values["Profundidad"],
+                    shipping_weight_kg=numeric_values["Peso de envío"],
+                    selected_variant_sku=selected_variant.sku,
+                    selected_variant_size=variant_size.strip() or selected_variant.size,
                 ),
             )
         except TemplateProcessingError as error:
-            return RedirectResponse(_sku_ml_url(sku_ml, str(error)), status_code=303)
+            return RedirectResponse(detail_url(str(error)), status_code=303)
 
         connection.execute(
             "INSERT INTO product_outputs (sku_base, original_name, stored_name) VALUES (?, ?, ?)",
@@ -661,7 +1448,7 @@ def generate_product_template(
         )
         connection.commit()
     return RedirectResponse(
-        _sku_ml_url(sku_ml, "Planilla completada y lista para descargar."),
+        detail_url("Planilla completada y lista para descargar."),
         status_code=303,
     )
 

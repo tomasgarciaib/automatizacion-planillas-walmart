@@ -66,6 +66,16 @@ def test_product_flow_creates_downloadable_walmart_file(tmp_path: Path, monkeypa
         detail = client.get("/sku-ml/L-RIP-569-14-XS")
         assert detail.status_code == 200
         assert "Pantalón Jogger" in detail.text
+        assert detail.text.count('data-sku="L-RIP-569-14-XS"') == 1
+        assert detail.text.count('data-sku="L-RIP-569-14-S"') == 1
+        assert detail.text.count('class="modal fade sku-modal"') == 2
+        assert detail.text.count('data-modal-target="sku-modal-') == 2
+
+        alpargatas_detail = client.get(
+            "/sku-ml/L-RIP-569-14-XS?source_group=alpargatas-15"
+        )
+        assert alpargatas_detail.status_code == 200
+        assert "Garant\u00eda legal por fallas de fabricaci\u00f3n" in alpargatas_detail.text
 
         with source_template.open("rb") as file:
             upload = client.post(
@@ -76,12 +86,21 @@ def test_product_flow_creates_downloadable_walmart_file(tmp_path: Path, monkeypa
             )
         assert upload.status_code == 303
 
+        detail_with_template = client.get("/sku-ml/L-RIP-569-14-XS")
+        assert detail_with_template.text.count('data-sku="L-RIP-569-14-XS"') == 1
+        assert detail_with_template.text.count('data-sku="L-RIP-569-14-S"') == 1
+        assert detail_with_template.text.count('class="modal fade sku-modal"') == 2
+        assert detail_with_template.text.count('data-modal-target="sku-modal-') == 2
+
         generated = client.post(
             "/sku-ml/L-RIP-569-14-XS/generate",
             data={
                 "template_id": "1",
                 "product_name": "Nombre modificado por el usuario",
                 "image_sheet_sku": "569-14",
+                "main_image_url": "https://custom.example.com/main.jpg",
+                "image_2_url": "https://custom.example.com/second.jpg",
+                "image_3_url": "https://custom.example.com/third.jpg",
                 "number_of_codes": "2",
                 "ean_codes": "\n".join(generate_ean13_massive(2, unique=True)),
                 "long_description": "Descripción larga de prueba.",
@@ -111,6 +130,8 @@ def test_product_flow_creates_downloadable_walmart_file(tmp_path: Path, monkeypa
         assert b"Nombre modificado por el usuario" in sheet
         assert b"MODELO-CUSTOM" in sheet
         assert b"GRUPO-CUSTOM" in sheet
+        assert b"custom.example.com/main.jpg" in sheet
+        assert b"Condiciones de garant" in sheet
     finally:
         client.close()
         app.dependency_overrides.clear()
@@ -119,3 +140,38 @@ def test_product_flow_creates_downloadable_walmart_file(tmp_path: Path, monkeypa
 def test_walmart_parent_sku_adds_rip_without_duplicating_it():
     assert _format_walmart_parent_sku("L-400-2") == "L-RIP-400-2"
     assert _format_walmart_parent_sku("L-RIP-400-2") == "L-RIP-400-2"
+
+
+def test_walmart_parent_sku_keeps_alpargatas_sku_from_excel():
+    assert _format_walmart_parent_sku("A-400-2", add_rip=False) == "A-400-2"
+
+
+def test_ripholia_uses_modal_form_and_keeps_rip_in_parent_sku(tmp_path: Path, monkeypatch):
+    settings = Settings(data_dir=tmp_path / "data")
+    initialize_database(settings.database_path)
+    product = _product()
+    monkeypatch.setattr("app.main.fetch_products", lambda _url: [product])
+    monkeypatch.setattr(
+        "app.main.fetch_image_urls",
+        lambda _url, sku: ProductImageUrls(
+            sku_parent=sku,
+            main="https://example.com/imagen-1.jpg",
+            secondary="https://example.com/imagen-2.jpg",
+            secondary_1="https://example.com/imagen-3.jpg",
+        ),
+    )
+    app.dependency_overrides[app_settings] = lambda: settings
+    client = TestClient(app)
+    try:
+        detail = client.get(
+            "/sku-ml/L-RIP-569-14-XS?source_group=ripholia-15"
+        )
+        assert detail.status_code == 200
+        assert "SKU padre en Walmart:</strong> L-RIP-569-14" in detail.text
+        assert detail.text.count('class="modal fade sku-modal"') == 2
+        assert detail.text.count('id="product-form-template"') == 1
+        assert 'Datos generados con IA' in detail.text
+        assert 'name="source_group" value="ripholia-15"' in detail.text
+    finally:
+        client.close()
+        app.dependency_overrides.clear()

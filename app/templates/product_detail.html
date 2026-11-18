@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ selected_variant.sku }} | Automatización de Plantillas de Productos{% endblock %}
 {% block content %}
-<a class="back-link" href="/walmart">← Volver a SKU ML pendientes</a>
+<a class="back-link" href="{{ group_path }}">← Volver al grupo de trabajo</a>
 
 <section class="intro product-intro">
   <p class="eyebrow">SKU ML seleccionado</p>
@@ -28,7 +28,7 @@
   <p>El SKU Base {{ product.sku_base }} tiene {{ product.variants|length }} SKU ML. Se creará una fila por cada uno.</p>
   <div class="variant-button-list" aria-label="SKU hijos del SKU padre">
     {% for variant in product.variants %}
-    <button type="button" class="variant-button{% if variant.sku.casefold() == selected_variant.sku.casefold() %} variant-button--active{% endif %}" data-sku="{{ variant.sku }}">
+    <button type="button" class="variant-button{% if variant.sku.casefold() == selected_variant.sku.casefold() %} variant-button--active{% endif %}" data-sku="{{ variant.sku }}" data-size="{{ variant.size }}" data-modal-target="sku-modal-{{ loop.index }}" data-bs-toggle="modal" data-bs-target="#sku-modal-{{ loop.index }}">
       <strong>{{ variant.sku }}</strong><span>Talla {{ variant.size }}</span>
     </button>
     {% endfor %}
@@ -39,33 +39,43 @@
 </section>
 
 <section class="card template-card">
-  <p class="eyebrow">Plantilla de Vestuario</p>
-  <h2>Plantilla fija de Walmart</h2>
+  <p class="eyebrow">{% if is_mercado_libre %}Plantilla de Mercado Libre{% else %}Plantilla de Vestuario{% endif %}</p>
+  <h2>{% if is_mercado_libre %}Plantilla fija de Mercado Libre{% else %}Plantilla fija de Walmart{% endif %}</h2>
   {% if template %}
   <p>Se usará automáticamente <strong>{{ template.original_name }}</strong>. Antes de cada generación se eliminan las filas anteriores y se completa una copia nueva.</p>
   {% else %}
   <p class="required-note">Aún no hay una plantilla fija configurada. Un administrador debe cargar la plantilla oficial de Vestuario una sola vez.</p>
-  <p><a href="/configuracion/plantilla">Configurar plantilla de Vestuario</a></p>
+  <p><a href="{% if is_mercado_libre %}/mercado-libre/configuracion/plantilla{% else %}/configuracion/plantilla{% endif %}">Configurar plantilla</a></p>
   {% endif %}
 </section>
 
-{% if template %}
+<template id="product-form-template">
 <form class="product-form" method="post" action="/sku-ml/{{ selected_variant.sku }}/generate">
   <input type="hidden" name="source_group" value="{{ source_group }}" />
-  <input type="hidden" name="template_id" value="{{ template.id }}" />
+  <input type="hidden" name="template_id" value="{{ template.id if template else '' }}" />
   <section class="card">
     <p class="eyebrow">Datos por completar</p>
     <h2>Datos que debes completar para este producto</h2>
     <p>La aplicación no inventa los datos que hoy obtienen de Colab, WordPress o de los textos preparados para el producto. Completa estos campos y luego genera la planilla.</p>
 
+    <ul class="nav nav-pills product-tabs" role="tablist">
+      <li class="nav-item" role="presentation"><button class="nav-link active" type="button" data-bs-toggle="tab" data-bs-target="#form-main" role="tab">Datos principales</button></li>
+      <li class="nav-item" role="presentation"><button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#form-gallery" role="tab">Galería de imágenes</button></li>
+      <li class="nav-item" role="presentation"><button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#form-ai" role="tab">Datos generados con IA</button></li>
+      <li class="nav-item" role="presentation"><button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#form-warranty" role="tab">Garantía</button></li>
+      <li class="nav-item" role="presentation"><button class="nav-link" type="button" data-bs-toggle="tab" data-bs-target="#form-variants" role="tab">Variantes del producto</button></li>
+    </ul>
+    <div class="tab-content product-tab-content">
+    <div class="tab-pane fade show active product-tab-pane" id="form-main" role="tabpanel">
     <div class="form-section">
       <label for="number_of_codes">Cantidad de códigos EAN-13 (automática)</label>
       <div class="form-grid form-grid-two">
         <input id="number_of_codes" name="number_of_codes" type="number" min="1" max="100" value="{{ product.variants|length }}" readonly required />
       </div>
       <p class="field-help">Se calcula según los SKU hijos del SKU padre: {{ product.variants|length }} códigos para {{ product.variants|length }} variantes.</p>
-      <label for="ean_codes">Códigos generados</label>
-      <textarea id="ean_codes" name="ean_codes" rows="{{ [product.variants|length + 1, 6]|max }}" required readonly placeholder="Presiona Generar EAN-13"></textarea>
+      <label for="assigned_ean_code">Código EAN-13 asignado a este SKU hijo</label>
+      <input id="assigned_ean_code" name="assigned_ean_code" readonly required placeholder="Generando código..." />
+      <textarea id="ean_codes" name="ean_codes" class="d-none" required readonly></textarea>
       <p id="ean-status" class="field-help"></p>
     </div>
 
@@ -75,23 +85,53 @@
       <p class="field-help">Se propone desde Drive, pero puedes modificarlo antes de generar la planilla.</p>
     </div>
 
+    <div class="form-grid form-grid-three">
+      <label>Marca<input name="brand" value="{{ product.brand }}" required /></label>
+      <label>Talla<input name="variant_size" value="{{ selected_variant.size }}" required /></label>
+      <label>Precio<input name="price" type="number" min="0" step="0.01" value="{{ product.price }}" required /></label>
+      <label>Alto (cm)<input name="height_cm" type="number" min="0" step="0.01" value="{{ product.height_cm }}" required /></label>
+      <label>Ancho (cm)<input name="width_cm" type="number" min="0" step="0.01" value="{{ product.width_cm }}" required /></label>
+      <label>Profundidad (cm)<input name="depth_cm" type="number" min="0" step="0.01" value="{{ product.depth_cm }}" required /></label>
+      <label>Peso de envío (kg)<input name="shipping_weight_kg" type="number" min="0" step="0.001" value="{{ product.shipping_weight_kg }}" required /></label>
+    </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade product-tab-pane" id="form-gallery" role="tabpanel">
     <div class="form-section">
       <label for="image_sheet_sku">SKU padre numérico para buscar imágenes</label>
       <input id="image_sheet_sku" name="image_sheet_sku" value="{{ image_sheet_sku }}" placeholder="400-2" required />
-      <p class="field-help">La aplicación buscará automáticamente URL JPG 1, URL JPG 2 y URL JPG 3 en la hoja compartida.</p>
+      <label for="image_sheet_url">URL del Excel con las imágenes (opcional)</label>
+      <input id="image_sheet_url" name="image_sheet_url" type="url" value="" placeholder="https://.../imagenes.xlsx" />
+      <p class="field-help">El Excel puede ser un enlace directo, de Google Sheets o Drive. Debe tener las columnas SKU, URL JPG 1, URL JPG 2 y URL JPG 3. Si lo dejas vacío se usa la fuente configurada.</p>
+      <div class="form-grid form-grid-three">
+        <label class="image-url-field">URL imagen principal<input name="main_image_url" type="url" value="{{ image_urls.main if image_urls else '' }}" required /><span class="image-url-preview" role="tooltip"><img alt="Vista previa de la imagen principal" /></span></label>
+        <label class="image-url-field">URL imagen 2<input name="image_2_url" type="url" value="{{ image_urls.secondary if image_urls else '' }}" required /><span class="image-url-preview" role="tooltip"><img alt="Vista previa de la imagen 2" /></span></label>
+        <label class="image-url-field">URL imagen 3<input name="image_3_url" type="url" value="{{ image_urls.secondary_1 if image_urls else '' }}" required /><span class="image-url-preview" role="tooltip"><img alt="Vista previa de la imagen 3" /></span></label>
+      </div>
+      <p class="field-help">Se proponen las URLs de la hoja compartida, pero puedes editarlas antes de generar.</p>
+    </div>
     </div>
 
+    <div class="tab-pane fade product-tab-pane" id="form-ai" role="tabpanel">
     <div class="form-grid form-grid-two">
       <label>Descripción larga<textarea name="long_description" rows="6" required></textarea></label>
       <label>Descripción corta<textarea name="short_description" rows="6" required></textarea></label>
       <label>Material<textarea name="material" rows="3" required></textarea></label>
       <label>Características<textarea name="features" rows="3" required></textarea></label>
       <label>Palabras clave<textarea name="keywords" rows="3" required></textarea></label>
-      <p class="field-help span-all"><strong>Garantía fija:</strong> Se generará como <code>Garantia del Vendedor</code>. Las condiciones serán: La garantía aplica si el producto se usa solamente para fines personales, no comerciales. Bajo esta condición, el pantalón clínico cuenta con una garantía legal de 6 meses (según la ley chilena) ante fallas de fábrica como costuras descosidas, cierres o broches defectuosos, dando derecho a cambio o devolución del dinero. Esta garantía no cubre el desgaste natural por el uso diario, daños por mal lavado (como manchas de cloro), quemaduras de plancha, enganches accidentales ni el uso de la prenda para fines comerciales o de lucro.</p>
-      <label>Texto de garantía<input name="warranty_text" value="Garantia del Vendedor" readonly required /></label>
-      <label class="span-all">Condiciones de la garantía<textarea name="warranty_condition" rows="8" readonly required>La garantía aplica si el producto se usa solamente para fines personales, no comerciales. Bajo esta condición, el pantalón clínico cuenta con una garantía legal de 6 meses (según la ley chilena) ante fallas de fábrica como costuras descosidas, cierres o broches defectuosos, dando derecho a cambio o devolución del dinero. Esta garantía no cubre el desgaste natural por el uso diario, daños por mal lavado (como manchas de cloro), quemaduras de plancha, enganches accidentales ni el uso de la prenda para fines comerciales o de lucro</textarea></label>
+      <p class="field-help span-all">Puedes usar los textos propuestos o editarlos antes de generar la planilla.</p>
+    </div>
     </div>
 
+    <div class="tab-pane fade product-tab-pane" id="form-warranty" role="tabpanel">
+    <div class="form-grid form-grid-two">
+      <label>Texto de garantía<input name="warranty_text" value="Garantia del Vendedor" required /></label>
+      <label class="span-all">Condiciones de la garantía<textarea name="warranty_condition" rows="5" required>{{ default_warranty_condition }}</textarea></label>
+    </div>
+    </div>
+
+    <div class="tab-pane fade product-tab-pane" id="form-variants" role="tabpanel">
     <div class="form-grid form-grid-three">
       <label>Género<select name="gender" required><option selected>Mujer</option><option>Hombre</option><option>Unisex</option></select></label>
       <label>Color<input name="color" value="{{ product.suggested_color }}" required /></label>
@@ -99,115 +139,157 @@
       <label>ID de grupo variante<input name="variant_group_id" value="{{ walmart_parent_sku }}" required /><span class="field-help">Puedes modificar el ID de grupo antes de generar.</span></label>
       <label>Grupo etario<input value="Adulto" disabled /><span class="field-help">Se completa automáticamente.</span></label>
     </div>
+    </div>
+    </div>
     <p class="field-help">Condición: Nuevo. Garantía proporcionada por el vendedor: Garantia del Vendedor. Duración: 6 meses. Atributos: Color y Talla de ropa.</p>
   </section>
 
-  <section class="generate-bar">
-    <div><strong>Resultado:</strong><span>Una planilla con {{ product.variants|length }} filas, lista para revisar y subir a Drive.</span></div>
-    <button type="submit">Generar planilla Walmart</button>
-  </section>
 </form>
+</template>
+
+{% for variant in product.variants %}
+<div class="modal fade sku-modal" id="sku-modal-{{ loop.index }}" tabindex="-1" aria-labelledby="sku-modal-title-{{ loop.index }}" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <div><p class="eyebrow mb-1">Formulario del SKU hijo</p><h2 class="modal-title fs-5" id="sku-modal-title-{{ loop.index }}">{{ variant.sku }}</h2></div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar formulario"></button>
+      </div>
+      <div class="modal-body" data-form-mount></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-save-product data-bs-dismiss="modal">Guardar producto</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endfor %}
+
+<section class="card generate-products-card">
+  <p class="eyebrow">Resultado</p>
+  <h2>Generar planilla {% if is_mercado_libre %}Mercado Libre{% else %}Walmart{% endif %}</h2>
+  <p>Completa y guarda todos los modales de los SKU hijos antes de generar la plantilla del SKU padre.</p>
+  <button type="submit" class="generate-product-button" id="generate-parent-button" form="product-form-1"{% if not template %} disabled title="Configura primero una plantilla Walmart"{% endif %}>Generar plantilla · {{ product.sku_base }}</button>
+</section>
 
 <script>
-  const eanCount = document.getElementById("number_of_codes");
-  const eanCodes = document.getElementById("ean_codes");
-  const eanStatus = document.getElementById("ean-status");
-
-  async function generateEanCodes() {
-    const count = Number(eanCount.value);
-    eanStatus.textContent = "Generando códigos...";
-    try {
-      const response = await fetch(`/ean-codes?number_of_codes=${count}`);
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.detail || "No se pudieron generar los códigos.");
-      eanCodes.value = payload.codes.join("\n");
-      eanStatus.textContent = `${payload.codes.length} códigos EAN-13 generados correctamente.`;
-    } catch (error) {
-      eanCodes.value = "";
-      eanStatus.textContent = error.message;
-    }
-  }
-
-  generateEanCodes();
-</script>
-<script>
-  const productForm = document.querySelector(".product-form");
-  const variantButtons = document.querySelectorAll(".variant-button[data-sku]");
-  const selectedSkuLabel = document.querySelector("[data-selected-sku]");
-  const selectedSkuHeading = document.querySelector("[data-selected-sku-heading]");
   const sourceGroup = "{{ source_group }}";
-  let activeSku = "{{ selected_variant.sku }}";
-  const initialFormState = readFormState();
+  const parentSku = "{{ product.sku_base }}";
+  const legacyWarrantyCondition = {{ legacy_warranty_condition | tojson }};
+  const formTemplate = document.getElementById("product-form-template");
+  const generateParentButton = document.getElementById("generate-parent-button");
+  const childForms = [];
+  let eanPromise = null;
 
-  function storageKey(sku) {
-    return `product-form:${sourceGroup}:${sku}`;
+  function storageKey(sku) { return `product-form:${sourceGroup}:${sku}`; }
+  function readFormState(form) {
+    return Object.fromEntries([...new FormData(form).entries()]);
   }
-
-  function readFormState() {
-    const state = {};
-    for (const field of productForm.elements) {
-      if (!field.name || field.type === "submit" || field.type === "button") continue;
-      state[field.name] = field.value;
-    }
-    return state;
-  }
-
-  function saveFormState(sku) {
-    try {
-      localStorage.setItem(storageKey(sku), JSON.stringify(readFormState()));
-    } catch (error) {
-      console.warn("No se pudo guardar el formulario localmente", error);
+  function applyFormState(form, state) {
+    for (const field of form.elements) {
+      if (field.name && Object.prototype.hasOwnProperty.call(state, field.name)) field.value = state[field.name];
     }
   }
-
-  function loadFormState(sku) {
-    try {
-      const saved = localStorage.getItem(storageKey(sku));
-      return saved ? JSON.parse(saved) : null;
-    } catch (error) {
-      return null;
-    }
+  function saveFormState(form) {
+    try { localStorage.setItem(storageKey(form.dataset.sku), JSON.stringify(readFormState(form))); } catch (error) { console.warn("No se pudo guardar el formulario localmente", error); }
   }
-
-  function applyFormState(state) {
-    for (const field of productForm.elements) {
-      if (field.name && Object.prototype.hasOwnProperty.call(state, field.name)) {
-        field.value = state[field.name];
+  function parentEanStorageKey() { return `ean-codes:${sourceGroup}:${parentSku}`; }
+  async function getParentEanCodes(count) {
+    const stored = JSON.parse(localStorage.getItem(parentEanStorageKey()) || "null");
+    if (stored && stored.length === count) return stored;
+    if (!eanPromise) {
+      eanPromise = fetch(`/ean-codes?number_of_codes=${count}`)
+        .then((response) => response.json().then((payload) => {
+          if (!response.ok) throw new Error(payload.detail || "No se pudieron generar los códigos.");
+          localStorage.setItem(parentEanStorageKey(), JSON.stringify(payload.codes));
+          return payload.codes;
+        }));
+    }
+    return eanPromise;
+  }
+  function updateGenerateButton() {
+    if (!generateParentButton || !{{ "true" if template else "false" }}) return;
+    const complete = childForms.length === document.querySelectorAll(".sku-modal").length && childForms.every((form) => form.checkValidity() && form.querySelector('[name="ean_codes"]').value.trim());
+    generateParentButton.disabled = !complete;
+  }
+  function setupForm(form, sku, index, modalSaveButton) {
+    form.dataset.sku = sku;
+    form.id = `product-form-${index}`;
+    form.action = `/sku-ml/${encodeURIComponent(sku)}/generate`;
+    form.querySelectorAll("[id]").forEach((element) => {
+      const newId = `${element.id}-${index}`;
+      form.querySelectorAll(`label[for="${element.id}"]`).forEach((label) => label.htmlFor = newId);
+      element.id = newId;
+    });
+    form.querySelectorAll("[data-bs-target]").forEach((element) => {
+      element.dataset.bsTarget = `${element.dataset.bsTarget}-${index}`;
+    });
+    const eanCount = form.querySelector('[name="number_of_codes"]');
+    const eanCodes = form.querySelector('[name="ean_codes"]');
+    const assignedEanCode = form.querySelector('[name="assigned_ean_code"]');
+    const eanStatus = form.querySelector("[id^=ean-status]");
+    const defaultWarrantyCondition = form.querySelector('[name="warranty_condition"]').value;
+    const saved = JSON.parse(localStorage.getItem(storageKey(sku)) || "null");
+    if (saved) {
+      applyFormState(form, saved);
+      if (sourceGroup === "alpargatas-15" && saved.warranty_condition === legacyWarrantyCondition) {
+        form.querySelector('[name="warranty_condition"]').value = defaultWarrantyCondition;
+        saveFormState(form);
       }
     }
-  }
-
-  function selectVariant(sku) {
-    if (sku === activeSku) return;
-    saveFormState(activeSku);
-    activeSku = sku;
-    const savedState = loadFormState(sku);
-    if (savedState) {
-      applyFormState(savedState);
-      eanStatus.textContent = "Formulario guardado restaurado para este SKU hijo.";
-    } else {
-      const newState = { ...initialFormState, ean_codes: "" };
-      applyFormState(newState);
-      generateEanCodes();
+    async function generateEanCodes() {
+      eanStatus.textContent = "Generando códigos...";
+      try {
+        const codes = await getParentEanCodes(Number(eanCount.value));
+        eanCodes.value = codes.join("\n");
+        assignedEanCode.value = codes[index - 1] || "";
+        eanStatus.textContent = `Código asignado: ${assignedEanCode.value}`;
+        saveFormState(form);
+        updateGenerateButton();
+      } catch (error) { eanStatus.textContent = error.message; }
     }
-    productForm.action = `/sku-ml/${encodeURIComponent(sku)}/generate`;
-    selectedSkuLabel.textContent = sku;
-    selectedSkuHeading.textContent = sku;
-    document.title = `${sku} | Automatización de Plantillas de Productos`;
-    for (const button of variantButtons) {
-      button.classList.toggle("variant-button--active", button.dataset.sku === sku);
+    childForms.push(form);
+    if (!saved || !saved.ean_codes) generateEanCodes();
+    else getParentEanCodes(Number(eanCount.value)).then((codes) => { eanCodes.value = codes.join("\n"); assignedEanCode.value = codes[index - 1] || ""; updateGenerateButton(); });
+    form.addEventListener("input", () => { saveFormState(form); updateGenerateButton(); });
+    form.addEventListener("change", () => { saveFormState(form); updateGenerateButton(); });
+    modalSaveButton.addEventListener("click", () => { saveFormState(form); updateGenerateButton(); });
+    updateGenerateButton();
+  }
+  document.querySelectorAll(".sku-modal").forEach((modal, index) => {
+    const skuButton = document.querySelector(`[data-modal-target="${modal.id}"]`);
+    const sku = skuButton.dataset.sku;
+    const form = formTemplate.content.cloneNode(true).querySelector("form");
+    const modalSaveButton = modal.querySelector("[data-save-product]");
+    form.querySelector('[name="variant_size"]').value = skuButton.dataset.size;
+    modal.querySelector("[data-form-mount]").appendChild(form);
+    setupForm(form, sku, index + 1, modalSaveButton);
+  });
+  document.querySelectorAll(".image-url-field").forEach((field) => {
+    const input = field.querySelector("input[type=url]");
+    const preview = field.querySelector(".image-url-preview");
+    const image = preview.querySelector("img");
+    let hideTimer;
+    function hidePreview() {
+      hideTimer = setTimeout(() => preview.classList.remove("is-visible"), 120);
     }
-  }
-
-  for (const button of variantButtons) {
-    button.addEventListener("click", () => selectVariant(button.dataset.sku));
-  }
-  for (const field of productForm.elements) {
-    field.addEventListener("input", () => saveFormState(activeSku));
-    field.addEventListener("change", () => saveFormState(activeSku));
-  }
+    function showPreview() {
+      clearTimeout(hideTimer);
+      const value = input.value.trim();
+      if (!value) return preview.classList.remove("is-visible");
+      image.onload = () => preview.classList.add("is-visible");
+      image.onerror = () => preview.classList.remove("is-visible");
+      image.src = value;
+      if (image.complete && image.naturalWidth > 0) preview.classList.add("is-visible");
+    }
+    input.addEventListener("mouseenter", showPreview);
+    input.addEventListener("focus", showPreview);
+    input.addEventListener("input", showPreview);
+    input.addEventListener("mouseleave", hidePreview);
+    input.addEventListener("blur", hidePreview);
+    preview.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+    preview.addEventListener("mouseleave", hidePreview);
+  });
 </script>
-{% endif %}
 
 <section class="card outputs-card">
   <p class="eyebrow">Planillas generadas</p>

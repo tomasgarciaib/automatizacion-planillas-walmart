@@ -1,17 +1,27 @@
 <!doctype html>
 <html lang="es">
   <head>
+    <script>
+      tailwind = { config: { theme: { extend: { colors: { ink: "#14213d", brand: "#0053a0", "brand-dark": "#003f79", canvas: "#f5f7fb" }, boxShadow: { card: "0 8px 30px rgba(20, 33, 61, .06)" } } } } };
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Automatización de planillas de productos para Walmart" />
     <title>{% block title %}Automatización de Plantillas de Productos{% endblock %}</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous" />
     <link rel="stylesheet" href="{{ url_for('static', path='/styles.css') }}" />
   </head>
-  <body>
-    <header class="site-header">
+  <body class="bg-canvas text-ink antialiased">
+    <header class="site-header px-6 shadow-lg shadow-slate-900/10 lg:px-12">
       <a class="brand" href="/">Automatización de Plantillas de Productos</a>
-      <nav class="header-nav"><a href="/configuracion/plantilla">Plantilla Vestuario</a><span class="environment">Preparación de productos</span></nav>
+      <nav class="header-nav">
+        <a class="rounded-lg px-3 py-2 transition hover:bg-white/10 hover:no-underline" href="/">Inicio</a>
+        <a class="rounded-lg px-3 py-2 transition hover:bg-white/10 hover:no-underline" href="/configuracion/plantilla">Plantilla Vestuario</a>
+        <span class="environment rounded-full border border-white/15 bg-white/5 px-3 py-1.5">Preparación de productos</span>
+      </nav>
     </header>
     <main class="page-shell">{% block content %}{% endblock %}</main>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
   </body>
 </html>
